@@ -906,17 +906,17 @@ static PyObject *py_text(PyObject *self, PyObject *args, PyObject *kwds) {
 #define AUDIO_SR 44100
 #define MAX_SOUNDS 128
 #define MAX_CHANNELS 16
-#define MAX_NOTES 512
 
 typedef struct {
     int is_pcm;
     char pcm_path[512];
     int note_count;
-    int8_t notes[MAX_NOTES];   /* -1 = rest, 0..59 = C0..B4 */
-    uint8_t tones[MAX_NOTES];  /* 0=T, 1=S, 2=P, 3=N */
-    uint8_t vols[MAX_NOTES];   /* 0..7 */
-    uint8_t effects[MAX_NOTES];/* 0=N, 1=S, 2=V, 3=F, 4=H, 5=Q */
-    int speed;                 /* ticks per note (1 tick = 1/120 s) */
+    int note_cap;
+    int8_t *notes;    /* -1 = rest, 0..59 = C0..B4 */
+    uint8_t *tones;   /* 0=T, 1=S, 2=P, 3=N */
+    uint8_t *vols;    /* 0..7 */
+    uint8_t *effects; /* 0=N, 1=S, 2=V, 3=F, 4=H, 5=Q */
+    int speed;        /* ticks per note (1 tick = 1/120 s) */
 } SynthSound;
 
 typedef struct {
@@ -1002,7 +1002,7 @@ static void mix_audio_s16(int16_t *out_stereo, int num_frames) {
                 }
             }
         } else {
-            if (snd->note_count <= 0) { ch->active = 0; continue; }
+            if (!snd->notes || snd->note_count <= 0) { ch->active = 0; continue; }
             double samples_per_note = (double)AUDIO_SR * ((double)(snd->speed > 0 ? snd->speed : 30) / 120.0);
             double total_samples = samples_per_note * snd->note_count;
 
@@ -1571,26 +1571,42 @@ static PyObject *py_set_sound_synth(PyObject *self, PyObject *args) {
     if (!PyArg_ParseTuple(args, "iOOOOi", &idx, &notes_o, &tones_o, &vols_o, &effs_o, &speed))
         return NULL;
     if (idx < 0 || idx >= MAX_SOUNDS) Py_RETURN_NONE;
-    pthread_mutex_lock(&g_audio_mutex);
-    SynthSound *s = &g_sounds[idx];
-    s->is_pcm = 0;
-    s->speed = speed > 0 ? speed : 30;
     Py_ssize_t n = PySequence_Size(notes_o);
-    if (n > MAX_NOTES) n = MAX_NOTES;
-    s->note_count = (int)n;
+    if (n < 0) return NULL;
     Py_ssize_t tn = PySequence_Size(tones_o);
     Py_ssize_t vn = PySequence_Size(vols_o);
     Py_ssize_t en = PySequence_Size(effs_o);
+
+    int8_t *new_notes = n > 0 ? (int8_t *)malloc((size_t)n) : NULL;
+    uint8_t *new_tones = n > 0 ? (uint8_t *)malloc((size_t)n) : NULL;
+    uint8_t *new_vols = n > 0 ? (uint8_t *)malloc((size_t)n) : NULL;
+    uint8_t *new_effs = n > 0 ? (uint8_t *)malloc((size_t)n) : NULL;
+    if (n > 0 && (!new_notes || !new_tones || !new_vols || !new_effs)) {
+        free(new_notes); free(new_tones); free(new_vols); free(new_effs);
+        return PyErr_NoMemory();
+    }
     for (Py_ssize_t i = 0; i < n; i++) {
         PyObject *o = PySequence_GetItem(notes_o, i);
-        s->notes[i] = (int8_t)PyLong_AsLong(o); Py_DECREF(o);
-        if (tn > 0) { o = PySequence_GetItem(tones_o, i % tn); s->tones[i] = (uint8_t)PyLong_AsLong(o); Py_DECREF(o); }
-        else s->tones[i] = 0;
-        if (vn > 0) { o = PySequence_GetItem(vols_o, i % vn); s->vols[i] = (uint8_t)PyLong_AsLong(o); Py_DECREF(o); }
-        else s->vols[i] = 7;
-        if (en > 0) { o = PySequence_GetItem(effs_o, i % en); s->effects[i] = (uint8_t)PyLong_AsLong(o); Py_DECREF(o); }
-        else s->effects[i] = 0;
+        new_notes[i] = (int8_t)PyLong_AsLong(o); Py_DECREF(o);
+        if (tn > 0) { o = PySequence_GetItem(tones_o, i % tn); new_tones[i] = (uint8_t)PyLong_AsLong(o); Py_DECREF(o); }
+        else new_tones[i] = 0;
+        if (vn > 0) { o = PySequence_GetItem(vols_o, i % vn); new_vols[i] = (uint8_t)PyLong_AsLong(o); Py_DECREF(o); }
+        else new_vols[i] = 7;
+        if (en > 0) { o = PySequence_GetItem(effs_o, i % en); new_effs[i] = (uint8_t)PyLong_AsLong(o); Py_DECREF(o); }
+        else new_effs[i] = 0;
     }
+
+    pthread_mutex_lock(&g_audio_mutex);
+    SynthSound *s = &g_sounds[idx];
+    free(s->notes); free(s->tones); free(s->vols); free(s->effects);
+    s->is_pcm = 0;
+    s->speed = speed > 0 ? speed : 30;
+    s->note_count = (int)n;
+    s->note_cap = (int)n;
+    s->notes = new_notes;
+    s->tones = new_tones;
+    s->vols = new_vols;
+    s->effects = new_effs;
     pthread_mutex_unlock(&g_audio_mutex);
     Py_RETURN_NONE;
 }
