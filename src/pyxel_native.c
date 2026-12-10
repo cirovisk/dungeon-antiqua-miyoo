@@ -28,6 +28,7 @@
 #include <sys/mman.h>
 #include <linux/fb.h>
 #include <linux/input.h>
+#include <sys/soundcard.h>
 #else
 #include <SDL.h>
 #endif
@@ -1095,8 +1096,19 @@ static int g_stretch_mode = 0;
 
 static void *miyoo_audio_thread(void *arg) {
     (void)arg;
-    int fd = open("/tmp/onion_audioserver_fifo", O_WRONLY | O_NONBLOCK);
-    if (fd < 0) fd = open("/dev/dsp", O_WRONLY);
+    int fd = open("/dev/dsp", O_WRONLY);
+    if (fd >= 0) {
+        int fmt = AFMT_S16_LE;
+        int ch = 2;
+        int sr = AUDIO_SR;
+        ioctl(fd, SNDCTL_DSP_SETFMT, &fmt);
+        ioctl(fd, SNDCTL_DSP_CHANNELS, &ch);
+        ioctl(fd, SNDCTL_DSP_SPEED, &sr);
+        fprintf(stderr, "[pyxel_audio] opened /dev/dsp fmt=%d ch=%d sr=%d\n", fmt, ch, sr);
+    } else {
+        fprintf(stderr, "[pyxel_audio] /dev/dsp failed (%s), trying fifo\n", strerror(errno));
+        fd = open("/tmp/onion_audioserver_fifo", O_WRONLY | O_NONBLOCK);
+    }
     int16_t buf[1024 * 2];
     struct timespec ts = {0, 23219954}; /* 1024 / 44100 s */
     while (g_audio_running) {
